@@ -160,7 +160,7 @@ stream {
 
     # --- 443 端口分流 ---
     map \$ssl_preread_server_name \$backend_target_443 {
-        default 104.18.11.16:443;
+        default 1.1.1.1:443;
 $(echo -e "$map_entries_443")    }
     server {
         listen 443;
