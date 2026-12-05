@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 # ==========================================
 # Telegram 与检测配置（直接修改此处即可）
 # ==========================================
-TG_BOT_TOKEN = "123456789:AAFxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-TG_CHAT_ID = "-1001234567890"
+TG_BOT_TOKEN = "1"
+TG_CHAT_ID = "1"
 NODE_NAME = "默认节点"
 DETECT_PROXY = ""  # 例如 "http://127.0.0.1:7890"；留空则直连或走系统环境变量
 STATE_FILE = "/tmp/play_cn_state.json"
