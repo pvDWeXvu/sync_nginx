@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import os
 import re
@@ -10,13 +11,13 @@ from datetime import datetime, timezone
 # ==========================================
 # Telegram 与检测配置（直接修改此处即可）
 # ==========================================
-TG_BOT_TOKEN = "token"
-TG_CHAT_ID = "id"
+TG_BOT_TOKEN = "123456789:AAFxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+TG_CHAT_ID = "-1001234567890"
 NODE_NAME = "默认节点"
 DETECT_PROXY = ""  # 例如 "http://127.0.0.1:7890"；留空则直连或走系统环境变量
 STATE_FILE = "/tmp/play_cn_state.json"
 
-PLAY_STORE_URL = "https://play.google.com/store/apps"
+PLAY_STORE_URL = "https://play.google.com/"
 
 
 def fetch_play_store_html(proxy: str | None = None, timeout: int = 12) -> tuple[str, str]:
@@ -52,73 +53,75 @@ def fetch_play_store_html(proxy: str | None = None, timeout: int = 12) -> tuple[
 
     opener = urllib.request.build_opener(*handlers)
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/128.0.0.0 Mobile Safari/537.36"
+        "accept": (
+            "text/html,application/xhtml+xml,application/xml;q=0.9,"
+            "image/avif,image/webp,image/apng,*/*;q=0.8,"
+            "application/signed-exchange;v=b3;q=0.7"
         ),
-        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+        "accept-language": "en-US;q=0.9",
+        "priority": "u=0, i",
+        "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "sec-fetch-dest": "document",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-site": "none",
+        "sec-fetch-user": "?1",
+        "upgrade-insecure-requests": "1",
+        "user-agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
     }
     req = urllib.request.Request(PLAY_STORE_URL, headers=headers)
 
     with opener.open(req, timeout=timeout) as resp:
         final_url = resp.geturl()
         raw_bytes = resp.read()
-        html = raw_bytes.decode("utf-8", errors="replace")
-        return final_url, html
+        page_html = raw_bytes.decode("utf-8", errors="replace")
+        return final_url, page_html
 
 
-def detect_play_store_region(html: str, final_url: str) -> dict:
-    """从最终 URL 与 HTML 中提取地区线索，判断是否识别为中国大陆（CN）。"""
-    signals: list[str] = []
+def detect_play_store_region(page_html: str, final_url: str) -> dict:
+    """提取 <div class="yVZQTb"> 地区文本，判断是否识别为中国大陆（China）。"""
+    div_matches = re.findall(
+        r'<div[^>]*class="[^"]*\byVZQTb\b[^"]*"[^>]*>([^<]+)',
+        page_html,
+    )
+    cleaned_regions = [
+        html_lib.unescape(item).strip()
+        for item in div_matches
+        if html_lib.unescape(item).strip()
+    ]
 
+    if cleaned_regions:
+        region_text = cleaned_regions[0]
+        is_cn = bool(re.search(r"\bchina\b|中国", region_text, re.IGNORECASE))
+        return {
+            "is_sent_to_china": is_cn,
+            "region": region_text,
+            "final_url": final_url,
+            "source": "div.yVZQTb",
+        }
+
+    # 兜底检测：若 class 名发生变更，检查 URL gl= 参数
     parsed = urllib.parse.urlparse(final_url)
     qs = urllib.parse.parse_qs(parsed.query)
-    gl_from_url = qs.get("gl", [None])[0]
+    gl_from_url = (qs.get("gl", [None])[0] or "").upper()
     if gl_from_url:
-        signals.append(f"url.gl={gl_from_url}")
-
-    patterns = [
-        r'["\']gl["\']\s*[,:]\s*["\']([A-Z]{2})["\']',
-        r'countryCode["\']?\s*[:=]\s*["\']([A-Z]{2})["\']',
-        r'region["\']?\s*[:=]\s*["\']([A-Z]{2})["\']',
-        r'\bgl=([A-Z]{2})\b',
-    ]
-    matched_codes: list[str] = []
-    for pat in patterns:
-        for m in re.findall(pat, html):
-            code = m.upper()
-            if code not in matched_codes:
-                matched_codes.append(code)
-                signals.append(f"code:{code}")
-
-    has_china_word = bool(
-        re.search(
-            r'["\']China["\']|地区[:：]\s*中国|Country[:：]\s*China',
-            html,
-            re.IGNORECASE,
-        )
-    )
-    if has_china_word:
-        signals.append("text:China")
-
-    is_cn = (
-        (gl_from_url and gl_from_url.upper() == "CN")
-        or ("CN" in matched_codes)
-        or (has_china_word and not matched_codes)
-    )
-
-    detected_region = (
-        gl_from_url.upper()
-        if gl_from_url
-        else (matched_codes[0] if matched_codes else ("CN" if has_china_word else "UNKNOWN"))
-    )
+        return {
+            "is_sent_to_china": gl_from_url == "CN",
+            "region": gl_from_url,
+            "final_url": final_url,
+            "source": "url.gl",
+        }
 
     return {
-        "is_sent_to_china": is_cn,
-        "region": detected_region,
+        "is_sent_to_china": False,
+        "region": "UNKNOWN",
         "final_url": final_url,
-        "signals": signals,
+        "source": "none",
     }
 
 
@@ -176,8 +179,8 @@ def main() -> None:
         sys.exit(2)
 
     try:
-        final_url, html = fetch_play_store_html(proxy=proxy)
-        result = detect_play_store_region(html, final_url)
+        final_url, page_html = fetch_play_store_html(proxy=proxy)
+        result = detect_play_store_region(page_html, final_url)
     except Exception as exc:
         print(f"[ERROR] 检测失败: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -189,12 +192,16 @@ def main() -> None:
     new_state = {
         "is_sent_to_china": current_cn,
         "region": result["region"],
+        "source": result["source"],
         "updated_at": now_str,
     }
 
     if prev_state is None:
         save_state(state_file, new_state)
-        print(f"[INIT] 初始状态已记录: is_cn={current_cn}, region={result['region']}")
+        print(
+            f"[INIT] 初始状态已记录: is_cn={current_cn}, "
+            f"region={result['region']} (source={result['source']})"
+        )
         return
 
     prev_cn = bool(prev_state.get("is_sent_to_china", False))
@@ -204,7 +211,7 @@ def main() -> None:
         msg = (
             f"⚠️ IP 送中告警\n"
             f"节点: {node_name}\n"
-            f"状态: 已检测到送中（Google Play 识别为 {result['region']}）\n"
+            f"状态: 已检测到送中（Google Play 地区: {result['region']}）\n"
             f"时间: {now_str}"
         )
         send_telegram_message(bot_token, chat_id, msg)
@@ -213,13 +220,16 @@ def main() -> None:
         msg = (
             f"✅ IP 状态恢复\n"
             f"节点: {node_name}\n"
-            f"状态: 已恢复非 CN（当前识别地区: {result['region']}）\n"
+            f"状态: 已恢复非 China（当前地区: {result['region']}）\n"
             f"时间: {now_str}"
         )
         send_telegram_message(bot_token, chat_id, msg)
         print(f"[NOTIFY] 已推送恢复通知 ({now_str})")
     else:
-        print(f"[OK] 状态未变化: is_cn={current_cn}, region={result['region']} ({now_str})")
+        print(
+            f"[OK] 状态未变化: is_cn={current_cn}, "
+            f"region={result['region']} ({now_str})"
+        )
 
 
 if __name__ == "__main__":
